@@ -180,19 +180,21 @@ SYSTEM_PROMPT = (
 
 
 def _read_workspace_secret(name: str) -> str:
-    """Read a workspace secret through the public API with the worker's own key.
+    """Read a workspace secret via the public API with the worker's own key.
 
     Deploy-time env bindings are the first choice; this runtime lookup lets the
     scheduled run work even when the binding could not be set from a session
-    whose identity the Secrets API refuses.
+    whose identity the Secrets API refuses. Raises RuntimeError with a
+    value-free diagnostic when the lookup cannot succeed.
     """
     import json
+    import urllib.error
     import urllib.parse
     import urllib.request
 
     api_key = os.environ.get("MISTRAL_API_KEY", "").strip()
     if not api_key:
-        return ""
+        raise RuntimeError("no_worker_api_key")
     base = (os.environ.get("MISTRAL_BASE_URL") or "https://api.mistral.ai").rstrip("/")
     ref = "secret:workspace:" + name
     url = f"{base}/v1/secrets/values?" + urllib.parse.urlencode({"names": ref})
@@ -202,27 +204,35 @@ def _read_workspace_secret(name: str) -> str:
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
             data = json.load(response)
-    except Exception:
-        return ""
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"secrets_api_http_{exc.code}") from None
+    except Exception as exc:
+        raise RuntimeError(f"secrets_api_error_{type(exc).__name__}") from None
     items = data if isinstance(data, list) else data.get("secrets", [])
     for item in items:
         item_name = str(item.get("name", "")).lower().removeprefix("secret:workspace:")
         if item_name == name.lower():
             return str(item.get("value", ""))
-    return ""
+    raise RuntimeError(f"secret_not_found:{name}:items={len(items)}")
 
 
-def _secret(env_var: str, secret_name: str) -> str:
+def _secret(env_var: str, secret_name: str) -> tuple[str, str]:
+    """Return (value, diagnostic). Env binding wins; else the workspace secret."""
     value = os.environ.get(env_var, "").strip()
     if value:
-        return value
-    return _read_workspace_secret(secret_name).strip()
+        return value, "env"
+    try:
+        return _read_workspace_secret(secret_name).strip(), "workspace_secret"
+    except RuntimeError as exc:
+        return "", str(exc)
 
 
 def _aoc_cookie() -> str:
-    cookie = _secret("AOC_SESSION_COOKIE", "aoc_session_cookie")
+    cookie, diag = _secret("AOC_SESSION_COOKIE", "aoc_session_cookie")
     if not cookie:
-        raise workflows.WorkflowError("aoc_session_cookie_not_set", non_retryable=True)
+        raise workflows.WorkflowError(
+            f"aoc_session_cookie_not_set[{diag}]", non_retryable=True
+        )
     return cookie
 
 
@@ -355,9 +365,11 @@ async def submit_answer(params: dict[str, Any]) -> SubmitOutcome:
 async def commit_files(params: dict[str, Any]) -> dict[str, Any]:
     import httpx
 
-    token = _secret("GITHUB_TOKEN", "github_token")
+    token, diag = _secret("GITHUB_TOKEN", "github_token")
     if not token:
-        raise workflows.WorkflowError("github_token_not_set", non_retryable=True)
+        raise workflows.WorkflowError(
+            f"github_token_not_set[{diag}]", non_retryable=True
+        )
     repo, branch, message = params["repo"], params["branch"], params["message"]
     files: dict[str, str] = params["files"]
     headers = {
