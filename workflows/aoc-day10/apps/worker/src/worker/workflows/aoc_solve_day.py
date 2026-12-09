@@ -470,16 +470,19 @@ class AocSolveDayWorkflow:
             )
             files[f"{day_dir}/day{data.day}.py"] = header + solver_code
             files["ANSWERS.md"] = f"| {data.day} | {p1 or ''} | {p2 or ''} |"
-            commit_result = await commit_files(
-                {
-                    "repo": data.repo,
-                    "branch": data.branch,
-                    "message": f"AoC {data.year} day {data.day}: solutions (P1={p1}, P2={p2})",
-                    "files": files,
-                }
-            )
-            committed = bool(commit_result.get("committed"))
-            log.append(f"committed {len(commit_result.get('committed', []))} files")
+            try:
+                commit_result = await commit_files(
+                    {
+                        "repo": data.repo,
+                        "branch": data.branch,
+                        "message": f"AoC {data.year} day {data.day}: solutions (P1={p1}, P2={p2})",
+                        "files": files,
+                    }
+                )
+                committed = bool(commit_result.get("committed"))
+                log.append(f"committed {len(commit_result.get('committed', []))} files")
+            except workflows.WorkflowError as exc:
+                log.append(f"commit skipped (best-effort): {exc}")
 
         return AocSolveOutput(
             year=data.year,
