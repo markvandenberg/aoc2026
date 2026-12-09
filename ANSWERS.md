@@ -12,4 +12,4 @@ All answers below were submitted on adventofcode.com and accepted.
 | 6 | 930 | 32,44 |
 | 7 | 13594,15978 | 10536,10339 |
 | 8 | pqrpnrkjpnhgkjpq | rhgkkrnhgkjpqrhg |
-| 9 | 8071106047 | (pending) |
+| 9 | 8071106047 | 8727748322 |

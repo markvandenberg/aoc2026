@@ -121,8 +121,7 @@ def part1(data):
     return total_print_time(parse_input(data))
 
 
-TILE_DIRS_I = {'|': frozenset({0, 1}), '-': frozenset({2, 3}), 'F': frozenset({1, 3}),
-               '7': frozenset({1, 2}), 'L': frozenset({0, 3}), 'J': frozenset({0, 2})}
+TILE_DIRS_I = {'|': 3, '-': 12, 'F': 10, '7': 6, 'L': 9, 'J': 5}
 TILE_OF_DIRS_I = {v: k for k, v in TILE_DIRS_I.items()}
 DR = [-1, 1, 0, 0]
 DC = [0, 0, -1, 1]
@@ -130,41 +129,64 @@ OPP_ARR = [1, 0, 3, 2]
 
 
 class LoopSolver:
-    """Deduce every damaged trace so all traces form a single closed loop."""
+    """Deduce every damaged trace so all traces form a single closed loop.
 
-    def __init__(self, grid):
+    DFS over undecided cells with constraint propagation, union-find cycle
+    pruning, a component-count prune, and merge-preferring value ordering.
+    """
+
+    UNDEC = -1
+    PAIRS = [3, 5, 6, 9, 10, 12]
+
+    def __init__(self, grid, seed=0):
+        import random
+        self.rng = random.Random(seed)
         self.rows = len(grid)
         self.cols = len(grid[0])
         R, C = self.rows, self.cols
         self.C = C
-        self.trace = [False] * (R * C)
-        self.dirs = [None] * (R * C)
-        self.must = [None] * (R * C)
-        self.must_not = [None] * (R * C)
+        N = R * C
+        self.trace = [False] * N
+        self.dirs = [self.UNDEC] * N
+        self.must = [0] * N
+        self.must_not = [0] * N
+        self.nb4 = [None] * N
         for r in range(R):
             for c in range(C):
                 t = grid[r][c]
                 i = r * C + c
                 if t == '#':
+                    self.dirs[i] = -2
                     continue
                 self.trace[i] = True
-                self.must[i] = set()
-                self.must_not[i] = set()
-                if t in TILE_DIRS:
+                self.nb4[i] = [
+                    (r - 1) * C + c if r > 0 else -1,
+                    (r + 1) * C + c if r < R - 1 else -1,
+                    r * C + (c - 1) if c > 0 else -1,
+                    r * C + (c + 1) if c < C - 1 else -1,
+                ]
+                if t in TILE_DIRS_I:
                     self.dirs[i] = TILE_DIRS_I[t]
         self.total = sum(self.trace)
-        self.parent = list(range(R * C))
-        self.size = [1] * (R * C)
+        self.undecided = {i for i in range(N) if self.trace[i] and self.dirs[i] == self.UNDEC}
+        self.parent = list(range(N))
+        self.size = [1] * N
         self.uf_hist = []
+        self.trail = []
         self.nodes = 0
+        for i in range(N):
+            if self.dirs[i] >= 0:
+                for d in range(4):
+                    if self.dirs[i] & (1 << d):
+                        n = self.nb4[i][d]
+                        if n >= 0 and self.dirs[n] >= 0:
+                            self.union(i, n)
 
     def find(self, x):
         p = self.parent
         r = x
         while p[r] != r:
             r = p[r]
-        while p[x] != x:
-            p[x], x = r, p[x]
         return r
 
     def union(self, a, b):
@@ -184,164 +206,229 @@ class LoopSolver:
             self.parent[rb] = rb
             self.size[ra] -= self.size[rb]
 
-    def nb(self, i, d):
-        r = i // self.C
-        c = i % self.C
-        nr = r + DR[d]
-        nc = c + DC[d]
-        if 0 <= nr < self.rows and 0 <= nc < self.cols:
-            return nr * self.C + nc
-        return -1
+    def undo(self, mark):
+        trail = self.trail
+        while len(trail) > mark:
+            kind, i, old = trail.pop()
+            if kind == 0:
+                self.dirs[i] = old
+            elif kind == 1:
+                self.must[i] = old
+            elif kind == 2:
+                self.must_not[i] = old
+            else:
+                self.undecided.add(i)
 
-    def allowed(self, i):
-        mn = self.must_not[i]
-        out = []
-        for d in range(4):
-            if d in mn:
-                continue
-            n = self.nb(i, d)
-            if n >= 0 and self.trace[n]:
-                out.append(d)
-        return out
+    def add_must(self, i, d):
+        bit = 1 << d
+        if not (self.must[i] & bit):
+            self.trail.append((1, i, self.must[i]))
+            self.must[i] |= bit
+
+    def add_must_not(self, i, d):
+        bit = 1 << d
+        if not (self.must_not[i] & bit):
+            self.trail.append((2, i, self.must_not[i]))
+            self.must_not[i] |= bit
 
     def valid_options(self, i):
-        allowed = self.allowed(i)
+        mn = self.must_not[i]
         m = self.must[i]
-        opts = []
-        for a in range(len(allowed)):
-            for b in range(a + 1, len(allowed)):
-                s = frozenset({allowed[a], allowed[b]})
-                if not m <= s:
+        dirs = self.dirs
+        out = []
+        for p in self.PAIRS:
+            if m & ~p:
+                continue
+            ok = True
+            roots = []
+            for d in range(4):
+                if not (p & (1 << d)):
                     continue
-                roots = []
-                bad = False
-                for d in s:
-                    n = self.nb(i, d)
-                    if self.dirs[n] is not None:
-                        if OPP_ARR[d] not in self.dirs[n]:
-                            bad = True
-                            break
-                        roots.append(self.find(n))
-                if bad:
-                    continue
-                if len(roots) == 2 and roots[0] == roots[1] and self.size[roots[0]] < self.total:
-                    continue
-                opts.append(s)
-        return opts
+                if mn & (1 << d):
+                    ok = False
+                    break
+                n = self.nb4[i][d]
+                if n < 0 or not self.trace[n]:
+                    ok = False
+                    break
+                dn = dirs[n]
+                if dn >= 0:
+                    if not (dn & (1 << OPP_ARR[d])):
+                        ok = False
+                        break
+                    roots.append(self.find(n))
+            if not ok:
+                continue
+            if len(roots) == 2 and roots[0] == roots[1] and self.size[roots[0]] + 1 < self.total:
+                continue
+            out.append((p, roots))
+        return out
 
-    def do_assign(self, i, dset):
-        mark = len(self.uf_hist)
-        for d in dset:
-            n = self.nb(i, d)
-            if self.dirs[n] is not None and not self.union(i, n):
-                self.uf_undo(mark)
-                return False
-        self.dirs[i] = frozenset(dset)
-        self.must[i] = None
-        self.must_not[i] = None
-        for d in dset:
-            n = self.nb(i, d)
-            if self.dirs[n] is None:
-                self.must[n].add(OPP_ARR[d])
-        return True
+    def do_assign(self, i, p):
+        mark_uf = len(self.uf_hist)
+        for d in range(4):
+            if p & (1 << d):
+                n = self.nb4[i][d]
+                if self.dirs[n] >= 0 and not self.union(i, n):
+                    self.uf_undo(mark_uf)
+                    return False
+        self.trail.append((0, i, self.dirs[i]))
+        self.dirs[i] = p
+        self.undecided.discard(i)
+        self.trail.append((3, i, 0))
+        seeds = [i]
+        for d in range(4):
+            if p & (1 << d):
+                n = self.nb4[i][d]
+                if self.dirs[n] == self.UNDEC:
+                    self.add_must(n, OPP_ARR[d])
+                    seeds.append(n)
+        return seeds
 
-    def propagate(self):
-        queue = [i for i in range(len(self.trace)) if self.trace[i]]
+    def propagate(self, seeds):
+        queue = list(seeds)
         inq = set(queue)
         while queue:
             i = queue.pop()
             inq.discard(i)
-            if self.dirs[i] is not None:
-                dset = self.dirs[i]
+            di = self.dirs[i]
+            if di >= 0:
                 for d in range(4):
-                    n = self.nb(i, d)
+                    n = self.nb4[i][d]
                     if n < 0 or not self.trace[n]:
-                        if d in dset:
+                        if di & (1 << d):
                             return False
                         continue
-                    if self.dirs[n] is not None:
-                        if (d in dset) != (OPP_ARR[d] in self.dirs[n]):
+                    dn = self.dirs[n]
+                    if dn >= 0:
+                        if bool(di & (1 << d)) != bool(dn & (1 << OPP_ARR[d])):
                             return False
                     else:
-                        if d in dset:
-                            if OPP_ARR[d] in self.must_not[n]:
+                        bit = 1 << OPP_ARR[d]
+                        if di & (1 << d):
+                            if self.must_not[n] & bit:
                                 return False
-                            self.must[n].add(OPP_ARR[d])
+                            self.add_must(n, OPP_ARR[d])
                         else:
-                            if OPP_ARR[d] in self.must[n]:
+                            if self.must[n] & bit:
                                 return False
-                            self.must_not[n].add(OPP_ARR[d])
+                            self.add_must_not(n, OPP_ARR[d])
                         if n not in inq:
                             queue.append(n)
                             inq.add(n)
             else:
-                m = self.must[i]
-                if len(m) > 2:
+                if bin(self.must[i]).count('1') > 2:
                     return False
                 opts = self.valid_options(i)
                 if not opts:
                     return False
                 if len(opts) == 1:
-                    if not self.do_assign(i, opts[0]):
+                    seeds = self.do_assign(i, opts[0][0])
+                    if seeds is False:
                         return False
-                    for d in opts[0]:
-                        n = self.nb(i, d)
-                        if n >= 0 and n not in inq:
+                    for n in seeds:
+                        if n not in inq:
                             queue.append(n)
                             inq.add(n)
+                else:
+                    inter = opts[0][0]
+                    uni = opts[0][0]
+                    for p, _ in opts[1:]:
+                        inter &= p
+                        uni |= p
+                    for d in range(4):
+                        if inter & (1 << d):
+                            self.add_must(i, d)
+                        if not (uni & (1 << d)):
+                            self.add_must_not(i, d)
+                    if bin(self.must[i]).count('1') > 2:
+                        return False
+                    if bin(self.must[i]).count('1') == 2:
+                        p = self.must[i]
+                        ok = True
+                        for d in range(4):
+                            if not (p & (1 << d)):
+                                continue
+                            if self.must_not[i] & (1 << d):
+                                ok = False
+                                break
+                            n = self.nb4[i][d]
+                            if n < 0 or not self.trace[n]:
+                                ok = False
+                                break
+                            if self.dirs[n] >= 0 and not (self.dirs[n] & (1 << OPP_ARR[d])):
+                                ok = False
+                                break
+                        if not ok:
+                            return False
+                        roots = []
+                        for d in range(4):
+                            if p & (1 << d):
+                                n = self.nb4[i][d]
+                                if self.dirs[n] >= 0:
+                                    roots.append(self.find(n))
+                        if len(roots) == 2 and roots[0] == roots[1] and self.size[roots[0]] + 1 < self.total:
+                            return False
+                        seeds = self.do_assign(i, p)
+                        if seeds is False:
+                            return False
+                        for n in seeds:
+                            if n not in inq:
+                                queue.append(n)
+                                inq.add(n)
         return True
 
-    def snapshot(self):
-        return (self.dirs[:],
-                [set(m) if m is not None else None for m in self.must],
-                [set(m) if m is not None else None for m in self.must_not],
-                len(self.uf_hist), self.parent[:], self.size[:])
-
-    def restore(self, snap):
-        self.dirs, self.must, self.must_not, mark, self.parent, self.size = snap
-        del self.uf_hist[mark:]
-
-    def search(self):
+    def search(self, seeds, depth=0):
         self.nodes += 1
-        if not self.propagate():
+        if not self.propagate(seeds):
             return False
-        decided = sum(1 for d in self.dirs if d is not None)
-        if decided == self.total:
-            return len({self.find(i) for i in range(len(self.dirs)) if self.dirs[i] is not None}) == 1
-        best = -1
+        if not self.undecided:
+            return len({self.find(i) for i in range(len(self.dirs)) if self.dirs[i] >= 0}) == 1
+        roots = {self.find(i) for i in range(len(self.dirs)) if self.dirs[i] >= 0}
+        if len(roots) > len(self.undecided) + 1:
+            return False
+        best = None
         best_opts = None
-        for i in range(len(self.dirs)):
-            if self.dirs[i] is not None or self.must[i] is None or not self.trace[i]:
-                continue
+        best_key = None
+        for i in self.undecided:
             opts = self.valid_options(i)
             if not opts:
                 return False
-            if best_opts is None or len(opts) < len(best_opts):
-                best, best_opts = i, opts
+            key = (len(opts), -bin(self.must[i]).count('1'))
+            if best_key is None or key < best_key:
+                best, best_opts, best_key = i, opts, key
                 if len(opts) == 1:
                     break
-        for opt in best_opts:
-            snap = self.snapshot()
-            if self.do_assign(best, opt) and self.search():
+        def opt_key(o):
+            rts = o[1]
+            distinct = len(set(rts)) if rts else 0
+            return (-distinct, self.rng.random())
+        best_opts = sorted(best_opts, key=opt_key)
+        for p, _ in best_opts:
+            mark_t = len(self.trail)
+            mark_uf = len(self.uf_hist)
+            seeds = self.do_assign(best, p)
+            if seeds is not False and self.search(seeds, depth + 1):
                 return True
-            self.restore(snap)
+            self.undo(mark_t)
+            self.uf_undo(mark_uf)
         return False
 
     def total_time(self):
         total = 0
         for i, dset in enumerate(self.dirs):
-            if dset is None:
+            if dset < 0:
                 continue
             r = i // self.C
             c = i % self.C
-            total += PRINT_TIME[TILE_OF_DIRS_I[frozenset(dset)]] * (1 + r + 1000 * c)
+            total += PRINT_TIME[TILE_OF_DIRS_I[dset]] * (1 + r + 1000 * c)
         return total
 
 
 def part2(data):
     grid = parse_input(data)
     solver = LoopSolver(grid)
-    if not solver.search():
+    if not solver.search([i for i in range(len(solver.trace)) if solver.trace[i]]):
         raise ValueError('no solution')
     return solver.total_time()
 
