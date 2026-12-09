@@ -46,7 +46,12 @@ def part1(data):
 
 
 def part2(data):
-    return None
+    ids = parse_input(data)
+    least3 = sorted(Counter(ids).items(), key=lambda kv: kv[1])[:3]
+    result = 1
+    for value, _ in least3:
+        result *= value
+    return result
 
 
 def main():
@@ -57,4 +62,5 @@ def main():
 
 if __name__ == "__main__":
     assert part1(EXAMPLE) == 186276
+    assert part2(EXAMPLE) == 193050
     main()

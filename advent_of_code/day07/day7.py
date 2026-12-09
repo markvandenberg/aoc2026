@@ -45,39 +45,86 @@ def parse_input(data):
 
 
 def resolve(data):
+    """Solve the location constraints as a sparse linear system.
+
+    x and y coordinates are independent; each instruction contributes one
+    linear equation per coordinate.
+    """
     absolute, relative, between = parse_input(data)
-    pending_rel = list(relative)
-    pending_between = list(between)
-    changed = True
-    while changed:
-        changed = False
-        for item in list(pending_rel):
-            name, dx, dy, src = item
-            if name not in absolute and src in absolute:
-                x, y = absolute[src]
-                absolute[name] = (x + dx, y + dy)
-                pending_rel.remove(item)
-                changed = True
-        for item in list(pending_between):
-            name, a, b = item
-            if name not in absolute and a in absolute and b in absolute:
-                x1, y1 = absolute[a]
-                x2, y2 = absolute[b]
-                if (x1 + x2) % 2 == 0 and (y1 + y2) % 2 == 0:
-                    absolute[name] = ((x1 + x2) / 2, (y1 + y2) / 2)
-                    pending_between.remove(item)
-                    changed = True
-    return absolute
+    eqs = []
+    for name, (x, y) in absolute.items():
+        eqs.append(('abs', name, (float(x), float(y))))
+    for name, dx, dy, src in relative:
+        eqs.append(('rel', name, src, (float(dx), float(dy))))
+    for name, a, b in between:
+        eqs.append(('bet', name, a, b))
+
+    # build per-coordinate systems
+    def build(ci):
+        rows = []
+        for eq in eqs:
+            if eq[0] == 'abs':
+                _, name, const = eq
+                rows.append(({name: 1.0}, const[ci]))
+            elif eq[0] == 'rel':
+                _, name, src, d = eq
+                rows.append(({name: 1.0, src: -1.0}, d[ci]))
+            else:
+                _, name, a, b = eq
+                rows.append(({name: -2.0, a: 1.0, b: 1.0}, 0.0))
+        return rows
+
+    varlist = sorted({v for rows in (build(0),) for d, _ in rows for v in d} |
+                     {v for d, _ in build(1) for v in d})
+    idx = {v: i for i, v in enumerate(varlist)}
+    n = len(varlist)
+
+    def solve_coord(ci):
+        rows = build(ci)
+        A = [[0.0] * (n + 1) for _ in rows]
+        for i, (d, c) in enumerate(rows):
+            for v, coef in d.items():
+                A[i][idx[v]] = coef
+            A[i][n] = c
+        m = len(rows)
+        r = 0
+        piv = []
+        for col in range(n):
+            sel = next((k for k in range(r, m) if abs(A[k][col]) > 1e-9), None)
+            if sel is None:
+                continue
+            A[r], A[sel] = A[sel], A[r]
+            f = A[r][col]
+            for c in range(col, n + 1):
+                A[r][c] /= f
+            for k in range(m):
+                if k != r and abs(A[k][col]) > 1e-9:
+                    f = A[k][col]
+                    for c in range(col, n + 1):
+                        A[k][c] -= f * A[r][c]
+            piv.append(col)
+            r += 1
+            if r == m:
+                break
+        sol = [0.0] * n
+        for i, col in enumerate(piv):
+            sol[col] = A[i][n]
+        return {varlist[i]: sol[i] for i in range(n)}
+
+    sx = solve_coord(0)
+    sy = solve_coord(1)
+    return {name: (round(sx[name]), round(sy[name])) for name in varlist
+           if name in sx and name in sy}
 
 
 def part1(data):
-    pos = resolve(data)['SHOVEL']
-    assert pos[0].denominator == 1 and pos[1].denominator == 1
-    return f"{int(pos[0])},{int(pos[1])}"
+    x, y = resolve(data)['SHOVEL']
+    return f"{x},{y}"
 
 
 def part2(data):
-    return None
+    x, y = resolve(data)['X']
+    return f"{x},{y}"
 
 
 def main():

@@ -40,6 +40,13 @@ def apply_button(value, button):
     raise ValueError(f'unknown button: {button}')
 
 
+def apply_button_capped(value, button, max_digits=4):
+    new_value = apply_button(value, button)
+    if len(str(new_value)) > max_digits:
+        return value
+    return new_value
+
+
 def reachable_sum(buttons, max_presses=3):
     seen = {0}
     frontier = {0}
@@ -58,7 +65,17 @@ def part1(data):
 
 
 def part2(data):
-    return None
+    buttons = parse_buttons(data)
+    seen = {0}
+    frontier = {0}
+    while frontier:
+        nxt = set()
+        for value in frontier:
+            for button in buttons:
+                nxt.add(apply_button_capped(value, button))
+        frontier = nxt - seen
+        seen |= frontier
+    return sum(seen)
 
 
 def main():
@@ -69,4 +86,5 @@ def main():
 
 if __name__ == "__main__":
     assert reachable_sum(EXAMPLE_BUTTONS) == 4268
+    assert part2(' '.join(EXAMPLE_BUTTONS)) == 35332647
     main()
