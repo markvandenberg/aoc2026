@@ -275,7 +275,8 @@ async def fetch_day_page(params: dict[str, int]) -> PageData:
 @activity(
     name="aoc-llm-solve",
     start_to_close_timeout=timedelta(minutes=5),
-    retry_policy_max_attempts=3,
+    retry_policy_max_attempts=10,
+    retry_policy_backoff_coefficient=2.0,
 )
 async def llm_solve(params: dict[str, Any]) -> str:
     request = ChatCompletionRequest(
