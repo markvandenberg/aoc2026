@@ -27,14 +27,15 @@ from pydantic import BaseModel, Field
 AOC_BASE = "https://adventofcode.com"
 LLM_MODEL = "mistral-large-latest"
 MAX_INPUT_CHARS_IN_PROMPT = 200_000
-SOLVER_TIMEOUT_S = 900
+SOLVER_TIMEOUT_S = 120
+SOLVER_CPU_LIMIT_S = 100
 
 
 class AocSolveInput(BaseModel):
     year: int = 2026
     day: int = 10
     dry_run: bool = False
-    max_rounds: int = 12
+    max_rounds: int = 6
     repo: str = "markvandenberg/aoc2026"
     branch: str = "vibe/aoc2026-days1-9-df2fa7"
 
@@ -157,6 +158,7 @@ Write ONE self-contained Python 3 file that:
 - reads the puzzle input from a file named input.txt in the current working directory,
 - defines part1() and part2() (part{level} is the one being graded now; implement both if you can),
 - verifies any worked examples from the statement with asserts before computing the real answer,
+- is efficient: it MUST finish in under 60 seconds on the real input (use fast algorithms, no brute force over huge spaces),
 - prints exactly one line per solved part: "PART1: <answer>" and/or "PART2: <answer>",
 - prints nothing else on stdout.
 
@@ -272,7 +274,7 @@ async def fetch_day_page(params: dict[str, int]) -> PageData:
 
 @activity(
     name="aoc-llm-solve",
-    start_to_close_timeout=timedelta(minutes=10),
+    start_to_close_timeout=timedelta(minutes=5),
     retry_policy_max_attempts=3,
 )
 async def llm_solve(params: dict[str, Any]) -> str:
@@ -290,10 +292,16 @@ async def llm_solve(params: dict[str, Any]) -> str:
 
 @activity(
     name="aoc-run-solver",
-    start_to_close_timeout=timedelta(minutes=20),
+    start_to_close_timeout=timedelta(minutes=4),
     retry_policy_max_attempts=1,
 )
 async def run_solver(params: dict[str, str]) -> SolverOutcome:
+    import resource
+
+    def _limits() -> None:
+        resource.setrlimit(resource.RLIMIT_CPU, (SOLVER_CPU_LIMIT_S, SOLVER_CPU_LIMIT_S + 5))
+        resource.setrlimit(resource.RLIMIT_AS, (2 * 1024**3, 2 * 1024**3))
+
     with tempfile.TemporaryDirectory(prefix="aoc-solver-") as workdir:
         solver_path = os.path.join(workdir, "solver.py")
         with open(solver_path, "w") as handle:
@@ -307,6 +315,7 @@ async def run_solver(params: dict[str, str]) -> SolverOutcome:
                 capture_output=True,
                 text=True,
                 timeout=SOLVER_TIMEOUT_S,
+                preexec_fn=_limits,
             )
             return SolverOutcome(
                 returncode=proc.returncode,
@@ -319,7 +328,10 @@ async def run_solver(params: dict[str, str]) -> SolverOutcome:
             return SolverOutcome(
                 returncode=-1,
                 stdout=out[-20000:],
-                stderr=f"solver timed out after {SOLVER_TIMEOUT_S}s",
+                stderr=(
+                    f"solver killed: exceeded {SOLVER_TIMEOUT_S}s wall / "
+                    f"{SOLVER_CPU_LIMIT_S}s CPU limit"
+                ),
                 answers={},
             )
 
