@@ -13,3 +13,4 @@ All answers below were submitted on adventofcode.com and accepted.
 | 7 | 13594,15978 | 10536,10339 |
 | 8 | pqrpnrkjpnhgkjpq | rhgkkrnhgkjpqrhg |
 | 9 | 8071106047 | 8727748322 |
+| 10 | 57388498944 | 1097652175 |
